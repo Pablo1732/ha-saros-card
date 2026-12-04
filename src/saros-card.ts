@@ -391,21 +391,47 @@ export class SarosCard extends LitElement {
     return { docked: "In der Station", idle: "Bereit", paused: "Pausiert", returning: "Fährt zur Station", error: "Fehler" }[v] ?? v;
   }
 
+  /**
+   * Eine Störung melden Roboter, Station und Tank-Sensor oft gleichzeitig → nur einmal anzeigen.
+   * robot/dock sind leer, wenn ihr Code schon durch eine andere Meldung abgedeckt ist.
+   */
+  private faults() {
+    const ve = this.val("vacuum_error");
+    const de = this.val("dock_error");
+    const robot = ve && ve !== "none" ? ve : undefined;
+    const dock = de && de !== "ok" ? de : undefined;
+    const fresh = dock === "water_empty" || this.val("clean_box_empty") === "on" ? "Frischwassertank leer — auffüllen"
+      : this.val("water_shortage") === "on" ? "Wassermangel — Frischwassertank auffüllen" : undefined;
+    const dirty = dock === "waste_water_tank_full" || this.val("dirty_box_full") === "on"
+      ? "Schmutzwassertank voll — leeren" : undefined;
+    const covered =
+      (!!fresh && (robot === "clear_water_box_hoare" || robot === "clear_water_box_exception"))
+      || (!!dirty && robot === "dirty_water_box_hoare")
+      || (robot === "dock" && (!!dock || !!dirty))
+      || (robot === "no_dustbin" && (dock === "no_dustbin" || dock === "no_dustbin_or_filter"));
+    return {
+      robot: covered ? undefined : robot,
+      dock: dock === "water_empty" || dock === "waste_water_tank_full" ? undefined : dock,
+      robotCovered: covered,
+      dockCovered: dock === "water_empty" || dock === "waste_water_tank_full",
+      fresh,
+      dirty,
+    };
+  }
+
   private issues(): Issue[] {
     const out: Issue[] = [];
     const err = (text: string, ic = "mdi:alert-circle") => out.push({ level: "error", text, icon: ic });
     const v = this.st("vacuum")?.state;
     if (!v || v === "unavailable" || this.val("status") === "device_offline") err("Roboter nicht erreichbar", "mdi:robot-vacuum");
-    const ve = this.val("vacuum_error");
-    if (ve && ve !== "none") err(label(VACUUM_ERROR, ve), "mdi:robot-vacuum");
-    const de = this.val("dock_error");
-    if (de && de !== "ok") err(`Station: ${label(DOCK_ERROR, de)}`, "mdi:home-import-outline");
-    if (this.val("status") === "charging_problem") err("Ladeproblem", "mdi:alert-circle");
+    const f = this.faults();
+    if (f.robot) err(label(VACUUM_ERROR, f.robot), "mdi:robot-vacuum");
+    if (f.dock) err(`Station: ${label(DOCK_ERROR, f.dock)}`, "mdi:home-import-outline");
+    if (this.val("status") === "charging_problem" && this.val("vacuum_error") !== "charging_error") err("Ladeproblem", "mdi:alert-circle");
     // Fehlerzustand ohne genauen Fehlercode trotzdem melden
-    if (v === "error" && !out.length) err("Roboter meldet einen Fehler", "mdi:robot-vacuum");
-    if (this.val("clean_box_empty") === "on") err("Frischwassertank leer — auffüllen", "mdi:water");
-    else if (this.val("water_shortage") === "on") err("Wassermangel — Frischwassertank auffüllen", "mdi:water");
-    if (this.val("dirty_box_full") === "on") err("Schmutzwassertank voll — leeren", "mdi:water");
+    if (v === "error" && !out.length && !f.fresh && !f.dirty) err("Roboter meldet einen Fehler", "mdi:robot-vacuum");
+    if (f.fresh) err(f.fresh, "mdi:water");
+    if (f.dirty) err(f.dirty, "mdi:water");
     for (const c of this.consumables()) {
       if (c.due) out.push({ level: "warn", text: `${c.name}: ${c.left <= 0 ? "Wartung überfällig" : "Wartung bald fällig"}`, icon: c.icon });
     }
@@ -815,6 +841,7 @@ export class SarosCard extends LitElement {
     if (!this._menu) return nothing;
     const issues = this.issues();
     const yes = (k: string) => this.val(k) === "on";
+    const f = this.faults();
     const row = (ic: string, text: string, value: string | TemplateResult, cls = "") =>
       html`<div class="row ${cls}"><span class="ic">${icon(ic)}</span><span class="txt">${text}</span><span class="val">${value}</span></div>`;
     const okBad = (ok: boolean, good: string, bad: string) => html`<span class=${ok ? "good" : "bad"}>${ok ? good : bad}</span>`;
@@ -842,10 +869,10 @@ export class SarosCard extends LitElement {
           : html`<div class="msg ok">${icon("mdi:check-circle")}<span>Alles in Ordnung</span></div>`}
 
         <h3>Roboter & Station</h3>
-        ${this._e.vacuum_error ? row("mdi:robot-vacuum", "Roboter", okBad(!ve || ve === "none", "Kein Fehler", label(VACUUM_ERROR, ve))) : nothing}
-        ${this._e.dock_error ? row("mdi:home-import-outline", "Station", okBad(!de || de === "ok", "Kein Fehler", label(DOCK_ERROR, de))) : nothing}
-        ${this._e.clean_box_empty ? row("mdi:water", "Frischwassertank", okBad(!yes("clean_box_empty") && !yes("water_shortage"), "OK", "Auffüllen")) : nothing}
-        ${this._e.dirty_box_full ? row("mdi:water", "Schmutzwassertank", okBad(!yes("dirty_box_full"), "OK", "Leeren")) : nothing}
+        ${this._e.vacuum_error && !f.robotCovered ? row("mdi:robot-vacuum", "Roboter", okBad(!ve || ve === "none", "Kein Fehler", label(VACUUM_ERROR, ve))) : nothing}
+        ${this._e.dock_error && !f.dockCovered ? row("mdi:home-import-outline", "Station", okBad(!de || de === "ok", "Kein Fehler", label(DOCK_ERROR, de))) : nothing}
+        ${this._e.clean_box_empty ? row("mdi:water", "Frischwassertank", okBad(!f.fresh, "OK", "Auffüllen")) : nothing}
+        ${this._e.dirty_box_full ? row("mdi:water", "Schmutzwassertank", okBad(!f.dirty, "OK", "Leeren")) : nothing}
         ${this._e.water_box_attached ? row("mdi:water", "Wasserkasten", yes("water_box_attached") ? "Eingesetzt" : "Nicht eingesetzt") : nothing}
         ${this._e.mop_attached ? row("mdi:robot-vacuum", "Mopp", yes("mop_attached") ? "Angebracht" : "Abgelegt") : nothing}
         ${dry && dry > 0 ? row("mdi:clock-outline", "Mopp trocknet", `noch ${hours(dry)}`) : nothing}
