@@ -1,6 +1,6 @@
 {
   "name": "ha-saros-card",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Saugroboter-Karte für Home Assistant (Roborock Saros) im Kachel-Stil",
   "type": "module",
   "private": true,
